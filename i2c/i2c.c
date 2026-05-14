@@ -141,19 +141,28 @@ static volatile uint8_t scl = 0;
 #define READ_SCL            ((PEEK(PORTREG) & SCL_MASK) >> SCL_PIN)
 
 #ifdef I2C_IN_CASSETTE_PORT
-    #define SET_SDA(x)          {       \
-                                sda = (x); \
-                                     *(char*) PORTREG = (sda|scl| ((volatile *(char*) PORTREG) & 0xE7)); }
+    #define SET_SDA(x)                                      \
+        do {                                                    \
+            sda = (x);                                          \
+            *(volatile char*)PORTREG =                          \
+                ((*(volatile char*)PORTREG & 0xE7) | sda | scl); \
+        } while (0)
 
-    #define SET_SCL(x)          {       \
-                                scl = (x); \
-                                    *(char*) PORTREG = (sda|scl| ((volatile *(char*) PORTREG) & 0xE7)); }
-    #define SET_SDA_AND_SCL(x, y)  {       \
-                                sda = (x); \
-                                scl = (y); \
-                                *(char*) PORTREG = (sda|scl| ((volatile *(char*) PORTREG) & 0xE7)); }
-    #define SET_BOTH_INPUTS *(char*) DIRREG = ((volatile *(char*) DIRREG) & 0xE7);
-    #define SET_BOTH_OUTPUTS *(char*) DIRREG = 0x18 | ((volatile *(char*) DIRREG) & 0xE7);
+    #define SET_SCL(x)                                      \
+        do {                                                    \
+            scl = (x);                                          \
+            *(volatile char*)PORTREG =                          \
+                ((*(volatile char*)PORTREG & 0xE7) | sda | scl); \
+        } while (0)
+    #define SET_SDA_AND_SCL(x, y)                           \
+        do {                                                    \
+            sda = (x);                                          \
+            scl = (y);                                          \
+            *(volatile char*)PORTREG =                          \
+                ((*(volatile char*)PORTREG & 0xE7) | sda | scl); \
+        } while (0)
+    #define SET_BOTH_INPUTS (*(volatile char*)DIRREG &= 0xE7);
+    #define SET_BOTH_OUTPUTS (*(volatile char*)DIRREG |= 0x18);
 #else // User port
     #if defined (SI4702)
         #define SET_SDA(x)          {       \
@@ -347,7 +356,7 @@ void i2c_write_start_bit(void)
     SET_BOTH_OUTPUTS;
     SET_SDA_AND_SCL(SDA_HIGH, SCL_HIGH);
     I2CDELAY
-    SET_SDA(LOW)   /* First pull down SDA while SCL is still high */
+    SET_SDA(LOW);   /* First pull down SDA while SCL is still high */
     I2CDELAY /* Then pull down SCL also  */
     SET_SCL(LOW);
 }
@@ -447,7 +456,7 @@ uint8_t i2c_read_byte(void)
     uint8_t read_byte = 0;
     uint8_t bitcount = 8;
 
-    *(char*) DIRREG = SDA_IN_SCL_OUT;
+    (*(volatile char*)DIRREG) = SDA_IN_SCL_OUT;
 
     I2CDELAY
     for (; bitcount > 0; bitcount--)
@@ -502,7 +511,7 @@ app_ret_code_t i2c_write_a_byte(uint8_t bytetowrite, uint8_t rw_bit)
     textcolor(original_color);
 #endif
 
-    *(char*) DIRREG = BOTH_OUTPUTS;
+    SET_BOTH_OUTPUTS;
 
     /* If this function should write an address then R/W bit needs to be added,
     otherwise do not shift and no r/w bit to be added */
@@ -530,7 +539,7 @@ app_ret_code_t i2c_write_a_byte(uint8_t bytetowrite, uint8_t rw_bit)
         I2CDELAY
         bytetowrite = bytetowrite << 1;
     }
-    *(char*) DIRREG = SDA_IN_SCL_OUT;
+    (*(volatile char*)DIRREG) = SDA_IN_SCL_OUT;
     SET_SDA(SDA_HIGH);
     SET_SCL(SCL_HIGH);
     // Some chips behave strange and pull the SDA low (slave ack already before the clock is up)

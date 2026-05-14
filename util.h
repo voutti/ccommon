@@ -1,6 +1,8 @@
 #ifndef UTIL_HEADER__
 #define UTIL_HEADER__
 
+#pragma compile("util.c")
+
 #define POKE(addr, val)    (*(volatile unsigned char*) (addr) = (val))
 #define PEEK(addr)         (*(volatile unsigned char*) (addr))
 
@@ -20,5 +22,7 @@
 #ifndef MAX
 #define MAX(a,b) (((a)>(b))?(a):(b))
 #endif
+
+void delay_ms(unsigned int ms);
 
 #endif // UTIL_HEADER__
