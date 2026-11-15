@@ -36,7 +36,23 @@
 #define CAS_BIT_SENSE   4
 #define CAS_BIT_MOTOR   5
 
+#if defined(I2C_CAS_SCL_WRITE) && defined(I2C_CAS_SDA_WRITE)
+#error "Select only one cassette I2C pin assignment."
+#endif
+#if (defined(I2C_CAS_SCL_WRITE) || defined(I2C_CAS_SDA_WRITE)) && !defined(I2C_IN_CASSETTE_PORT)
+#error "Cassette I2C pin selection requires I2C_IN_CASSETTE_PORT."
+#endif
+
 #ifdef I2C_IN_CASSETTE_PORT
+
+#ifdef I2C_CAS_SDA_WRITE
+#define SDA_PIN CAS_BIT_WRITE
+#define SCL_PIN CAS_BIT_SENSE
+#else
+/* Keep the original assignment when neither selection macro is supplied. */
+#define SDA_PIN CAS_BIT_SENSE
+#define SCL_PIN CAS_BIT_WRITE
+#endif
 
 #define PORTREG	CASPORT
 #define DIRREG 	CASPORTDIR
@@ -82,4 +98,3 @@ void i2c_pulse_test_sda(void);
 #endif
 
 #endif // I2C_HEADER__
-

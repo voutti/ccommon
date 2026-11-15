@@ -110,10 +110,8 @@ static volatile uint8_t scl = 0;
     #endif
 #endif
 
-#if defined (I2C_IN_CASSETTE_PORT)
-    #define SDA_PIN CAS_BIT_SENSE
-    #define SCL_PIN CAS_BIT_WRITE
-#elif defined (USE_HARDCODED_I2C_PINS)
+#ifndef I2C_IN_CASSETTE_PORT
+#if defined (USE_HARDCODED_I2C_PINS)
     // SDA_PIN and SCL_PIN are given in build.sh
     #ifdef SI4702
         #define RESET_PIN 2 // PB2
@@ -124,6 +122,7 @@ static volatile uint8_t scl = 0;
     #ifdef SI4702
         #define RESET_PIN (reset_pin)
     #endif //SI4702
+#endif
 #endif
 
 #define SLAVE_ACK_WAIT_TIME 50 /* How long we wait if the slave acks the address*/
@@ -192,6 +191,37 @@ static volatile uint8_t scl = 0;
 
 #endif
 
+#ifdef I2C_SHARED_PORT
+/* Only the bus pins belong to this driver; in particular, preserve $00 bits 0-2. */
+#ifdef SI4702
+#define I2C_OWNED_PINS (SDA_HIGH | SCL_HIGH | RESET_HIGH)
+#else
+#define I2C_OWNED_PINS (SDA_HIGH | SCL_HIGH)
+#endif
+#define SET_DIRECTION(value) \
+    POKE(DIRREG, (PEEK(DIRREG) & ~I2C_OWNED_PINS) | ((value) & I2C_OWNED_PINS))
+#undef SET_SDA
+#undef SET_SCL
+#undef SET_SDA_AND_SCL
+#undef SET_BOTH_INPUTS
+#undef SET_BOTH_OUTPUTS
+#define SET_SDA_AND_SCL(x, y) do { \
+    sda = (x); \
+    scl = (y); \
+    POKE(PORTREG, (PEEK(PORTREG) & ~(SDA_HIGH | SCL_HIGH)) | sda | scl); \
+} while (0)
+#define SET_SDA(x) SET_SDA_AND_SCL(x, scl)
+#define SET_SCL(x) SET_SDA_AND_SCL(sda, x)
+#define SET_BOTH_INPUTS SET_DIRECTION(BOTH_INPUTS);
+#define SET_BOTH_OUTPUTS SET_DIRECTION(BOTH_OUTPUTS);
+#else
+#define SET_DIRECTION(value) POKE(DIRREG, value)
+#endif
+
+#if defined(I2C_NO_STDIO) && defined(I2C_DEBUG)
+#error "I2C_DEBUG requires stdio; disable it when using I2C_NO_STDIO."
+#endif
+
 
 #ifdef I2C_DEBUG
 static uint8_t start_bit_color = VCOL_MED_GREY;
@@ -232,12 +262,16 @@ app_ret_code_t init_i2c_bus(void)
 
     if (!(st2 & SDA_HIGH))
     {
+#ifndef I2C_NO_STDIO
         printf("sda pin (%d) pulled down!\r", SDA_PIN);
+#endif
         status = APP_RET_ERR_COMMUNICATION;
     }
     else if (!(st2 & SCL_HIGH))
     {
+#ifndef I2C_NO_STDIO
         printf("scl pin (%d) pulled down!\r", SCL_PIN);
+#endif
         status = APP_RET_ERR_COMMUNICATION;
     }
 
@@ -270,7 +304,9 @@ app_ret_code_t init_i2c_bus(uint8_t sda_p, uint8_t scl_p)
             sda_p > 7 ||
             scl_p > 7)
     {
+#ifndef I2C_NO_STDIO
         printf("illegal pin config!\r");
+#endif
         return APP_RET_ERR_CONFIG;
     }
     // Initialize variables
@@ -304,12 +340,16 @@ app_ret_code_t init_i2c_bus(uint8_t sda_p, uint8_t scl_p)
 
     if (!(st2 & SDA_HIGH))
     {
+#ifndef I2C_NO_STDIO
         printf("sda pin (%d) pulled down!\r", SDA_PIN);
+#endif
         status = APP_RET_ERR_COMMUNICATION;
     }
     else if (!(st2 & SCL_HIGH))
     {
+#ifndef I2C_NO_STDIO
         printf("scl pin (%d) pulled down!\r", SCL_PIN);
+#endif
         status = APP_RET_ERR_COMMUNICATION;
     }
 
@@ -369,11 +409,11 @@ app_ret_code_t i2c_wait_slave_sda_release(void)
     volatile uint16_t   retries = 0;
 
     // Slave should release the SDA first
-    POKE(DIRREG, SDA_IN_SCL_OUT);
+    SET_DIRECTION(SDA_IN_SCL_OUT);
     
     while ((READ_SDA == 0) && (retries++ < 50000));
 
-    POKE(DIRREG, backup_dir_state);
+    SET_DIRECTION(backup_dir_state);
     if (retries >= 50000)
     {
         return APP_RET_ERR_TIMEOUT;
@@ -400,7 +440,7 @@ app_ret_code_t i2c_write_stop_bit(void)
     I2CDELAY
 
     //*(char*) DIRREG = SDA_IN_SCL_OUT;
-    POKE(DIRREG, SDA_IN_SCL_OUT);
+    SET_DIRECTION(SDA_IN_SCL_OUT);
 
     /* See if SDA really went up or if slave keeps SDA low ... (Error)  */
     if (READ_SDA == 0)
@@ -456,7 +496,7 @@ uint8_t i2c_read_byte(void)
     uint8_t read_byte = 0;
     uint8_t bitcount = 8;
 
-    (*(volatile char*)DIRREG) = SDA_IN_SCL_OUT;
+    SET_DIRECTION(SDA_IN_SCL_OUT);
 
     I2CDELAY
     for (; bitcount > 0; bitcount--)
@@ -539,7 +579,7 @@ app_ret_code_t i2c_write_a_byte(uint8_t bytetowrite, uint8_t rw_bit)
         I2CDELAY
         bytetowrite = bytetowrite << 1;
     }
-    (*(volatile char*)DIRREG) = SDA_IN_SCL_OUT;
+    SET_DIRECTION(SDA_IN_SCL_OUT);
     SET_SDA(SDA_HIGH);
     SET_SCL(SCL_HIGH);
     // Some chips behave strange and pull the SDA low (slave ack already before the clock is up)
@@ -597,14 +637,21 @@ app_ret_code_t i2c_read_register(uint8_t i2addr, uint8_t reg, uint8_t reg_size, 
         status = i2c_write_a_byte(i2addr, WRITEBIT); //Address and write -bit
         if (status != APP_RET_SUCCESS)
         {
+            i2c_write_stop_bit();
             return status;
         }
-	    i2c_write_a_byte(reg, PURE_BYTE);
+	    status = i2c_write_a_byte(reg, PURE_BYTE);
+        if (status != APP_RET_SUCCESS)
+        {
+            i2c_write_stop_bit();
+            return status;
+        }
 	    i2c_write_start_bit();
 	}
 	status = i2c_write_a_byte(i2addr, READBIT); //Address and read -bit
     if (status != APP_RET_SUCCESS)
     {
+        i2c_write_stop_bit();
         return status;
     }
 	while(reg_size)
@@ -620,7 +667,7 @@ app_ret_code_t i2c_read_register(uint8_t i2addr, uint8_t reg, uint8_t reg_size, 
 	    I2CDELAY
 	    SET_SDA(SDA_HIGH);
 #ifdef CLOCK_STRETCHING_SUPPORTED // This is not working, yet
-	    *(char*) DIRREG = SDA_OUT_SCL_IN;
+	    SET_DIRECTION(SDA_OUT_SCL_IN);
 	    //printf("SCL:%d\r", READ_SCL);
 	    while (READ_SCL == 0)
 	    {
@@ -646,18 +693,28 @@ app_ret_code_t i2c_read_register(uint8_t i2addr, uint8_t reg, uint8_t reg_size, 
 app_ret_code_t i2c_write_register(uint8_t i2caddr, uint8_t reg, uint8_t reg_size, uint8_t *bytes)
 {
 	app_ret_code_t status;
+    app_ret_code_t stop_status;
 
 	i2c_write_start_bit();
 	status = i2c_write_a_byte(i2caddr, WRITEBIT); //Address and write -bit
-	status |= i2c_write_a_byte(reg, PURE_BYTE);
+    if (status != APP_RET_SUCCESS)
+        goto stop;
+    status = i2c_write_a_byte(reg, PURE_BYTE);
+    if (status != APP_RET_SUCCESS)
+        goto stop;
 	for(; reg_size > 0; --reg_size)
 	{
-		status |= i2c_write_a_byte(*bytes, PURE_BYTE);
+		status = i2c_write_a_byte(*bytes, PURE_BYTE);
+        if (status != APP_RET_SUCCESS)
+            break;
 		++bytes;
 	}
 
-	i2c_write_stop_bit();
-	return status;
+stop:
+    stop_status = i2c_write_stop_bit();
+    if (status != APP_RET_SUCCESS)
+        return status;
+	return stop_status;
 }
 
 /* --------------------------------------------------------------- */
@@ -729,7 +786,7 @@ app_ret_code_t i2c_update_register_uint8_t(uint8_t i2caddr, uint8_t reg, uint8_t
 void i2c_bus_reset(void)
 {
     //uint8_t cycles_to_clock = 9;
-    *(char*) DIRREG = SDA_IN_SCL_OUT;
+    SET_DIRECTION(SDA_IN_SCL_OUT);
     //while ((READ_SDA == LOW) && cycles_to_clock--)
     {
         I2CDELAY;
@@ -755,7 +812,7 @@ void i2c_reset_si4702(void)
     SET_BOTH_INPUTS;
     SET_SDA(LOW);
     SET_SDA_AND_SCL(SDA_HIGH, SCL_HIGH);
-    *(char*) DIRREG = BOTH_OUTPUTS; // All outputs - including reset
+    SET_DIRECTION(BOTH_OUTPUTS); // All outputs - including reset
 
 
     *(char*) PORTREG = 0 | (1 << SCL_PIN);  // RESET LOW, SDA LOW, SCL HIGH
