@@ -20,15 +20,25 @@ static struct C64OSLayer layer = {
 static const char colors[] = { C_LBLUE, C_YELLOW, C_LGREEN, C_ORANGE, C_WHITE };
 static char color_index;
 
+/**
+ * @brief Application init: push the screen layer.
+ * @note Called once through the init vector (c64os_init_thunk).
+ */
 void c64os_init(void)
 {
     os_layerpush(&layer);
 }
 
+/** @brief Quit notification: nothing to release. */
 void c64os_willquit(void)
 {
 }
 
+/**
+ * @brief Layer draw: clear the screen and write the greeting and help text.
+ * @note Draws directly into the compositing buffers; the greeting uses the
+ * current entry of colors[].
+ */
 void c64os_draw(void)
 {
     /* Rows 0 and 24 belong to the menu bar and status bar. */
@@ -38,10 +48,18 @@ void c64os_draw(void)
     c64os_put_text(15, 8, C_MGREY, p"Menu: Go Home to quit");
 }
 
+/** @brief Timer notification: unused, no timers are queued. */
 void c64os_tick(void)
 {
 }
 
+/**
+ * @brief Printable key: C cycles the greeting color.
+ * @param petscii The key pressed.
+ * @return true if the key was handled (C), false to pass it on.
+ * @note Also called for the "Next color" menu action, whose code is the
+ * same 'c'.
+ */
 bool c64os_key(char petscii)
 {
     if (petscii == ACTION_COLOR) {
@@ -52,11 +70,31 @@ bool c64os_key(char petscii)
     return false;
 }
 
+/**
+ * @brief Mouse event: not used by this application.
+ * @param x Pixel x coordinate.
+ * @param y Pixel y coordinate.
+ * @param flags Event type and modifiers.
+ * @return Always false (not handled).
+ * @note Not expected to be called: the layer's mouse vector is
+ * C64OS_SEC_RTS and the app never enters fullscreen graphics (MC_MOUS).
+ */
 bool c64os_mouse(unsigned x, char y, char flags)
 {
     return false;
 }
 
+/**
+ * @brief Message handler: menu enquiries and menu actions.
+ *
+ * MC_MENQ: every menu item is enabled. MC_MNU: "Go Home" quits; other
+ * actions are handled as keys by c64os_key.
+ *
+ * @param cmd Message command (MC_*).
+ * @param x Message argument (menu action code for MC_MNU/MC_MENQ).
+ * @param handled Set to true when the message was handled.
+ * @return MNU_ENABLED for MC_MENQ, otherwise 0.
+ */
 char c64os_msgcmd(char cmd, char x, bool *handled)
 {
     switch (cmd) {

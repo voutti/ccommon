@@ -115,7 +115,13 @@ static bool c64os_gfx_loaded;
 
 /**
  * @brief Compute the C register save slot for the current depth.
- * @return A = slot address low byte, X = high byte (c64os_slots + (depth-1)*0x80).
+ *
+ * The slot is c64os_slots + (c64os_depth - 1) * SLOT_LEN.
+ *
+ * @return A = slot address low byte, X = high byte.
+ * @note Requires c64os_depth >= 1. Clobbers Y. The $80 stride is built
+ * without multiplication: bit 0 of (depth-1) becomes $80 in the low byte,
+ * (depth-1)>>1 is added to the high byte.
  */
 __asm c64os_slot_calc
 {
@@ -136,7 +142,14 @@ __asm c64os_slot_calc
     rts
 }
 
-/** @brief Save the live C registers into the current depth's slot. */
+/**
+ * @brief Save the live C registers into the current depth's slot.
+ *
+ * Copies swap block A ($0D-$3E) and then block B ($45-$90) into the slot
+ * returned by c64os_slot_calc, using self-modified store addresses.
+ *
+ * @note Requires c64os_depth >= 1. Clobbers A, X, Y.
+ */
 __asm c64os_slot_save
 {
     jsr c64os_slot_calc
@@ -167,7 +180,14 @@ l_sb:
     rts
 }
 
-/** @brief Restore the C registers from the current depth's slot. */
+/**
+ * @brief Restore the C registers from the current depth's slot.
+ *
+ * Inverse of c64os_slot_save: copies the slot back into swap blocks A
+ * ($0D-$3E) and B ($45-$90).
+ *
+ * @note Requires c64os_depth >= 1. Clobbers A, X, Y.
+ */
 __asm c64os_slot_load
 {
     jsr c64os_slot_calc
@@ -198,8 +218,16 @@ l_rb:
 
 /**
  * @brief Enter C from an OS callback: swap zero page and call *c64os_tgt.
+ *
+ * Saves the OS's bytes of both swap blocks into c64os_os_a/b, installs the
+ * C registers, increments c64os_depth, calls the C function whose address
+ * is in c64os_tgt, then decrements the depth and restores the OS bytes.
+ *
  * @note Depth 0 gets a fresh software stack; nested entries continue below
- * the outer C frame saved by the last wrapper's c64os_to_os.
+ * the outer C frame saved by the last wrapper's c64os_to_os. Clears the
+ * decimal flag. The C function's return value is not passed back; callers
+ * exchange results through globals (e.g. c64os_msg_ret/c64os_msg_handled).
+ * Nesting is limited to MAX_DEPTH slots and is not checked.
  */
 __asm c64os_enter
 {
@@ -251,7 +279,15 @@ l_call:
     jmp (c64os_tgt)
 }
 
-/** @brief Leave C before a KERNAL call: park C registers, restore OS bytes. */
+/**
+ * @brief Leave C before a KERNAL call: park C registers, restore OS bytes.
+ *
+ * Saves the C registers into the current depth's slot, then copies
+ * c64os_os_a/b back into swap blocks A and B.
+ *
+ * @note Clobbers A, X, Y: stubs load their KERNAL arguments afterwards from
+ * c64os_arg_a/x/y, which live outside zero page.
+ */
 __asm c64os_to_os
 {
     jsr c64os_slot_save
@@ -272,7 +308,15 @@ l_lb:
     rts
 }
 
-/** @brief Return to C after a KERNAL call: keep OS updates, restore C. */
+/**
+ * @brief Return to C after a KERNAL call: keep OS updates, restore C.
+ *
+ * Copies the current swap blocks into c64os_os_a/b (so changes the KERNAL
+ * made to its zero page survive), then tail-jumps to c64os_slot_load.
+ *
+ * @note Clobbers A, X, Y and the flags: KERNAL results must be stored to
+ * globals (c64os_arg_a/x/y, c64os_mouse_empty) before jumping here.
+ */
 __asm c64os_from_os
 {
     ldx #0
@@ -294,6 +338,10 @@ l_sb:
 
 /* --- KERNAL call stubs: run with the OS's zero page in place --- */
 
+/**
+ * @brief KERNAL layerpush: push a screen layer.
+ * @note Input: c64os_arg_x/y = struct C64OSLayer address (lo/hi).
+ */
 __asm c64os_sys_layerpush
 {
     jsr c64os_to_os
@@ -303,6 +351,10 @@ __asm c64os_sys_layerpush
     jmp c64os_from_os
 }
 
+/**
+ * @brief KERNAL markredraw: mark a screen layer for redraw.
+ * @note Input: c64os_arg_x = layer index.
+ */
 __asm c64os_sys_markredraw
 {
     jsr c64os_to_os
@@ -311,6 +363,7 @@ __asm c64os_sys_markredraw
     jmp c64os_from_os
 }
 
+/** @brief KERNAL quitapp: request that the application quit. */
 __asm c64os_sys_quitapp
 {
     jsr c64os_to_os
@@ -318,6 +371,10 @@ __asm c64os_sys_quitapp
     jmp c64os_from_os
 }
 
+/**
+ * @brief KERNAL setctx: install a draw context.
+ * @note Input: c64os_arg_x/y = struct C64OSDrawCtx address (lo/hi).
+ */
 __asm c64os_sys_setctx
 {
     jsr c64os_to_os
@@ -327,6 +384,10 @@ __asm c64os_sys_setctx
     jmp c64os_from_os
 }
 
+/**
+ * @brief KERNAL setdprops: set draw properties.
+ * @note Input: c64os_arg_x = D_* flags, c64os_arg_y = color.
+ */
 __asm c64os_sys_setdprops
 {
     jsr c64os_to_os
@@ -336,6 +397,10 @@ __asm c64os_sys_setdprops
     jmp c64os_from_os
 }
 
+/**
+ * @brief KERNAL setlrc with carry clear: set the draw row.
+ * @note Input: c64os_arg_x/y = 16-bit row (lo/hi).
+ */
 __asm c64os_sys_setlrc_row
 {
     jsr c64os_to_os
@@ -346,6 +411,10 @@ __asm c64os_sys_setlrc_row
     jmp c64os_from_os
 }
 
+/**
+ * @brief KERNAL setlrc with carry set: set the draw column.
+ * @note Input: c64os_arg_x/y = 16-bit column (lo/hi).
+ */
 __asm c64os_sys_setlrc_col
 {
     jsr c64os_to_os
@@ -356,6 +425,10 @@ __asm c64os_sys_setlrc_col
     jmp c64os_from_os
 }
 
+/**
+ * @brief KERNAL ctxclear: clear the current draw context.
+ * @note Input: c64os_arg_a = fill character.
+ */
 __asm c64os_sys_ctxclear
 {
     jsr c64os_to_os
@@ -364,6 +437,10 @@ __asm c64os_sys_ctxclear
     jmp c64os_from_os
 }
 
+/**
+ * @brief KERNAL ctxdraw: draw one character in the current draw context.
+ * @note Input: c64os_arg_a = PETSCII character.
+ */
 __asm c64os_sys_ctxdraw
 {
     jsr c64os_to_os
@@ -372,6 +449,15 @@ __asm c64os_sys_ctxdraw
     jmp c64os_from_os
 }
 
+/**
+ * @brief Draw a NUL-terminated PETSCII string with repeated KERNAL ctxdraw.
+ *
+ * The whole string is drawn in one OS-side visit: the zero page is swapped
+ * once, not per character.
+ *
+ * @note Input: c64os_arg_x/y = string address (lo/hi). Uses a
+ * self-modified load address, so no zero-page pointer is needed.
+ */
 __asm c64os_sys_ctxdrawstr
 {
     jsr c64os_to_os
@@ -392,6 +478,11 @@ l_done:
     jmp c64os_from_os
 }
 
+/**
+ * @brief KERNAL readkprnt: peek the printable key queue.
+ * @note Output: c64os_arg_a = key (PETSCII), c64os_arg_y = 1 if the queue
+ * was empty (carry set), else 0. Does not dequeue.
+ */
 __asm c64os_sys_readkprnt
 {
     jsr c64os_to_os
@@ -403,6 +494,7 @@ __asm c64os_sys_readkprnt
     jmp c64os_from_os
 }
 
+/** @brief KERNAL deqkprnt: drop the head of the printable key queue. */
 __asm c64os_sys_deqkprnt
 {
     jsr c64os_to_os
@@ -410,6 +502,12 @@ __asm c64os_sys_deqkprnt
     jmp c64os_from_os
 }
 
+/**
+ * @brief KERNAL readmouse: read the current mouse event.
+ * @note Output: c64os_arg_a/x/y = KERNAL A/X/Y (event flags, X low byte
+ * with bit 8 in A bit 7, Y; see c64os_mouse_glue), c64os_mouse_empty = 1
+ * if no event was pending (carry set), else 0.
+ */
 __asm c64os_sys_readmouse
 {
     jsr c64os_to_os
@@ -423,6 +521,12 @@ __asm c64os_sys_readmouse
     jmp c64os_from_os
 }
 
+/**
+ * @brief KERNAL timeque: queue a timer.
+ * @note Input: c64os_arg_x/y = struct C64OSTimer address (lo/hi).
+ * Output: c64os_arg_a = 1 if the KERNAL returned carry set (queue full),
+ * else 0.
+ */
 __asm c64os_sys_timequeue
 {
     jsr c64os_to_os
@@ -435,6 +539,17 @@ __asm c64os_sys_timequeue
     jmp c64os_from_os
 }
 
+/**
+ * @brief Load gfx.lib with KERNAL loadlib, catching load exceptions.
+ *
+ * Installs an exception handler (backregs $03BC, try_ $03CA) pointing at
+ * l_failed, then calls loadlib with X/Y = "gf" and A = 3 (3 pages, no
+ * flags). On success the try frame is dropped (dec excindex at $C7).
+ *
+ * @note Output: c64os_arg_a = first page of the library, or 0 on failure.
+ * The handler is set up after c64os_to_os so an exception unwinds to the
+ * OS-side frame and still returns through c64os_from_os.
+ */
 __asm c64os_sys_loadgfx
 {
     jsr c64os_to_os
@@ -456,6 +571,11 @@ l_failed:
     jmp c64os_from_os
 }
 
+/**
+ * @brief Release gfx.lib with KERNAL unldlib.
+ * @note Passes X/Y = "gf" and A = slunload (make the library's unload
+ * call). Decrements the reference count; freed when it reaches zero.
+ */
 __asm c64os_sys_unloadgfx
 {
     jsr c64os_to_os
@@ -466,6 +586,10 @@ __asm c64os_sys_unloadgfx
     jmp c64os_from_os
 }
 
+/**
+ * @brief KERNAL setgfx: install a graphics context.
+ * @note Input: c64os_arg_x/y = struct C64OSGfxCtx address (lo/hi).
+ */
 __asm c64os_sys_setgfx
 {
     jsr c64os_to_os
@@ -475,6 +599,10 @@ __asm c64os_sys_setgfx
     jmp c64os_from_os
 }
 
+/**
+ * @brief KERNAL setflags: set the redraw/graphics flags.
+ * @note Input: c64os_arg_a = flags (C64OS_GFX_* bits).
+ */
 __asm c64os_sys_setflags
 {
     jsr c64os_to_os
@@ -483,6 +611,7 @@ __asm c64os_sys_setflags
     jmp c64os_from_os
 }
 
+/** @brief KERNAL alert: signal an error to the user. */
 __asm c64os_sys_alert
 {
     jsr c64os_to_os
@@ -490,6 +619,16 @@ __asm c64os_sys_alert
     jmp c64os_from_os
 }
 
+/**
+ * @brief Copy an 8000-byte hires bitmap to the RAM bitmap at $E000.
+ *
+ * Copies 31 full pages ($E000-$FEFF), then $40 bytes to $FF00-$FF3F.
+ *
+ * @note Input: c64os_arg_x/y = source address (lo/hi). No KERNAL call and
+ * no zero-page swap. Writes go to the RAM under the KERNAL ROM; $01 is not
+ * changed, so the source must be readable in the current banking. Stops at
+ * exactly 8000 bytes to preserve the pointer sprites and IRQ vectors.
+ */
 __asm c64os_bitmap_copy
 {
     lda c64os_arg_x
@@ -529,7 +668,9 @@ l_tailread:
  * @note Ported from the llvm-mos UNO port: C64 OS presents buffers only at
  * the end of an event-loop pass, so long work inside one event shows nothing
  * until this is called. Touches no compiler zero page; stops at $DFE7
- * because the mouse sprite pointers live at $DFF8.
+ * because the mouse sprite pointers live at $DFF8. Banks all-RAM with
+ * interrupts masked; colors go through c64os_bounce, one page at a time.
+ * Restores $01 and the interrupt flag.
  */
 __asm c64os_present_impl
 {
@@ -595,6 +736,7 @@ l_wr:
 /**
  * @brief Copy one 8-byte glyph of the OS font (RAM under I/O at $D000).
  * @note Inputs: c64os_arg_a = screen code, c64os_arg_x/y = destination.
+ * Reads $D000 + screen code * 8 with interrupts masked.
  * Works with I/O visible or hidden; restores $01 and the interrupt flag.
  */
 __asm c64os_glyph_impl
@@ -639,6 +781,11 @@ l_wr:
 
 /* --- C-callable wrappers --- */
 
+/**
+ * @brief Push a screen layer (KERNAL layerpush).
+ * @param layer Layer to push; must stay valid while pushed. The KERNAL
+ *              fills in layer->index.
+ */
 void os_layerpush(struct C64OSLayer *layer)
 {
     c64os_arg_x = (char)(unsigned)layer;
@@ -646,12 +793,23 @@ void os_layerpush(struct C64OSLayer *layer)
     __asm volatile { jsr c64os_sys_layerpush }
 }
 
+/**
+ * @brief Mark a screen layer for redraw (KERNAL markredraw).
+ * @param layer_index Index set by os_layerpush in C64OSLayer.index.
+ */
 void os_markredraw(char layer_index)
 {
     c64os_arg_x = layer_index;
     __asm volatile { jsr c64os_sys_markredraw }
 }
 
+/**
+ * @brief Queue a timer (KERNAL timeque).
+ * @param timer Timer to queue; must stay valid until it fires or is
+ *              cancelled with TCANCEL in its status.
+ * @return true if queued, false if the timer queue is full.
+ * @note Deferred main-loop timers only: never set TREALTM on a C trigger.
+ */
 bool os_timequeue(struct C64OSTimer *timer)
 {
     c64os_arg_x = (char)(unsigned)timer;
@@ -660,11 +818,16 @@ bool os_timequeue(struct C64OSTimer *timer)
     return !c64os_arg_a;
 }
 
+/** @brief Ask C64 OS to quit the application (KERNAL quitapp). */
 void os_quitapp(void)
 {
     __asm volatile { jsr c64os_sys_quitapp }
 }
 
+/**
+ * @brief Install a draw context for ctxclear/ctxdraw (KERNAL setctx).
+ * @param ctx Draw context.
+ */
 void os_setctx(const struct C64OSDrawCtx *ctx)
 {
     c64os_arg_x = (char)(unsigned)ctx;
@@ -672,6 +835,11 @@ void os_setctx(const struct C64OSDrawCtx *ctx)
     __asm volatile { jsr c64os_sys_setctx }
 }
 
+/**
+ * @brief Set draw properties (KERNAL setdprops).
+ * @param flags D_* draw property flags.
+ * @param color Draw color (C_* code).
+ */
 void os_setdprops(char flags, char color)
 {
     c64os_arg_x = flags;
@@ -679,6 +847,10 @@ void os_setdprops(char flags, char color)
     __asm volatile { jsr c64os_sys_setdprops }
 }
 
+/**
+ * @brief Set the draw row in the current context (KERNAL setlrc, C=0).
+ * @param row Row, 16 bits.
+ */
 void os_setlrc_row(unsigned row)
 {
     c64os_arg_x = (char)row;
@@ -686,6 +858,10 @@ void os_setlrc_row(unsigned row)
     __asm volatile { jsr c64os_sys_setlrc_row }
 }
 
+/**
+ * @brief Set the draw column in the current context (KERNAL setlrc, C=1).
+ * @param col Column, 16 bits.
+ */
 void os_setlrc_col(unsigned col)
 {
     c64os_arg_x = (char)col;
@@ -693,18 +869,31 @@ void os_setlrc_col(unsigned col)
     __asm volatile { jsr c64os_sys_setlrc_col }
 }
 
+/**
+ * @brief Clear the current draw context (KERNAL ctxclear).
+ * @param fill Fill character.
+ */
 void os_ctxclear(char fill)
 {
     c64os_arg_a = fill;
     __asm volatile { jsr c64os_sys_ctxclear }
 }
 
+/**
+ * @brief Draw one character in the current draw context (KERNAL ctxdraw).
+ * @param petscii Character to draw.
+ */
 void os_ctxdraw(char petscii)
 {
     c64os_arg_a = petscii;
     __asm volatile { jsr c64os_sys_ctxdraw }
 }
 
+/**
+ * @brief Draw a NUL-terminated PETSCII string via repeated ctxdraw.
+ * @param petscii String to draw.
+ * @note Swaps the zero page once for the whole string.
+ */
 void os_ctxdraw_str(const char *petscii)
 {
     c64os_arg_x = (char)(unsigned)petscii;
@@ -712,6 +901,12 @@ void os_ctxdraw_str(const char *petscii)
     __asm volatile { jsr c64os_sys_ctxdrawstr }
 }
 
+/**
+ * @brief Peek the printable key queue (KERNAL readkprnt).
+ * @param empty Set to true if the queue was empty.
+ * @return The key (PETSCII); meaningless when *empty is true.
+ * @note Does not dequeue; use os_deqkprnt to remove the key.
+ */
 char os_readkprnt(bool *empty)
 {
     __asm volatile { jsr c64os_sys_readkprnt }
@@ -719,16 +914,29 @@ char os_readkprnt(bool *empty)
     return c64os_arg_a;
 }
 
+/** @brief Remove the head of the printable key queue (KERNAL deqkprnt). */
 void os_deqkprnt(void)
 {
     __asm volatile { jsr c64os_sys_deqkprnt }
 }
 
+/**
+ * @brief Copy the compositing buffers to the visible screen immediately.
+ * @note Only needed to show progress during long work inside one event; the
+ * OS presents at the end of each event-loop pass. See c64os_present_impl.
+ */
 void os_present(void)
 {
     __asm volatile { jsr c64os_present_impl }
 }
 
+/**
+ * @brief Load gfx.lib once; later calls return the cached result.
+ * @return true if gfx.lib is loaded, false if loading failed.
+ * @note Load exceptions are caught. On failure the application must show
+ * an error and/or call os_alert(). A failed load is retried on the next
+ * call.
+ */
 bool os_gfx_load(void)
 {
     if (!c64os_gfx_loaded) {
@@ -738,6 +946,12 @@ bool os_gfx_load(void)
     return c64os_gfx_loaded;
 }
 
+/**
+ * @brief Leave graphics mode and release gfx.lib, if loaded.
+ *
+ * Clears the fullscreen flag, resets the split row to 24 and releases the
+ * himem claim before unloading. Does nothing if gfx.lib is not loaded.
+ */
 void os_gfx_unload(void)
 {
     if (c64os_gfx_loaded) {
@@ -749,6 +963,13 @@ void os_gfx_unload(void)
     }
 }
 
+/**
+ * @brief Install a graphics context (KERNAL setgfx).
+ * @param ctx Graphics context; bitmap bytes are installed separately with
+ *            os_gfx_bitmap.
+ * @note setgfx may send MC_HMEM; the message thunk ignores it, so poll the
+ * workspace flags instead.
+ */
 void os_gfx_set(const struct C64OSGfxCtx *ctx)
 {
     c64os_arg_x = (char)(unsigned)ctx;
@@ -756,12 +977,22 @@ void os_gfx_set(const struct C64OSGfxCtx *ctx)
     __asm volatile { jsr c64os_sys_setgfx }
 }
 
+/**
+ * @brief Set the redraw/graphics flags (KERNAL setflags).
+ * @param flags C64OS_GFX_* flag bits.
+ */
 void os_gfx_flags(char flags)
 {
     c64os_arg_a = flags;
     __asm volatile { jsr c64os_sys_setflags }
 }
 
+/**
+ * @brief Copy an 8000-byte hires bitmap to the RAM bitmap at $E000.
+ * @param bitmap Source bitmap; must be readable in the current banking.
+ * @note No KERNAL call. Writes exactly 8000 bytes, preserving the pointer
+ * sprites and IRQ vectors above $FF3F.
+ */
 void os_gfx_bitmap(const char *bitmap)
 {
     c64os_arg_x = (char)(unsigned)bitmap;
@@ -769,11 +1000,19 @@ void os_gfx_bitmap(const char *bitmap)
     __asm volatile { jsr c64os_bitmap_copy }
 }
 
+/** @brief Signal an error to the user (KERNAL alert). */
 void os_alert(void)
 {
     __asm volatile { jsr c64os_sys_alert }
 }
 
+/**
+ * @brief Copy the 8 bytes of one OS font glyph to dst.
+ * @param dst Destination, 8 bytes.
+ * @param screencode Screen code of the glyph (see c64os_scrcode).
+ * @note Safe from any callback: banks all-RAM briefly with interrupts
+ * masked. No KERNAL call, no zero-page swap.
+ */
 void c64os_font_glyph(char *dst, char screencode)
 {
     c64os_arg_a = screencode;
@@ -784,6 +1023,15 @@ void c64os_font_glyph(char *dst, char screencode)
 
 /* --- Direct buffer drawing: no KERNAL calls, no zero-page swaps --- */
 
+/**
+ * @brief Convert a PETSCII character to a screen code.
+ *
+ * Standard ranges: $00-$1F +$80, $20-$3F unchanged, $40-$5F -$40,
+ * $60-$7F -$20, $80-$9F +$40, $A0-$BF -$40, $C0-$FF -$80.
+ *
+ * @param petscii PETSCII character.
+ * @return Screen code.
+ */
 char c64os_scrcode(char petscii)
 {
     if (petscii < 0x20)
@@ -801,6 +1049,15 @@ char c64os_scrcode(char petscii)
     return petscii - 0x80;
 }
 
+/**
+ * @brief Write a PETSCII string directly into the compositing buffers.
+ * @param row Screen row (0-24).
+ * @param col Starting column (0-39).
+ * @param color Color code for every character written.
+ * @param petscii NUL-terminated PETSCII string.
+ * @note Call only from the draw callback (color buffer at $D800 must be
+ * RAM). Unclipped: the text may run past the row end. Avoid rows 0 and 24.
+ */
 void c64os_put_text(char row, char col, char color, const char *petscii)
 {
     unsigned offset = (unsigned)row * C64OS_SCREEN_COLS + col;
@@ -813,6 +1070,13 @@ void c64os_put_text(char row, char col, char color, const char *petscii)
     }
 }
 
+/**
+ * @brief Fill the whole 40x25 compositing buffers.
+ * @param color Color code for all 1000 cells.
+ * @param petscii_fill PETSCII fill character.
+ * @note Call only from the draw callback. Also covers rows 0 and 24 (menu
+ * bar and status bar).
+ */
 void c64os_clear_text(char color, char petscii_fill)
 {
     char fill = c64os_scrcode(petscii_fill);
@@ -839,6 +1103,11 @@ unsigned c64os_stack_free(void)
 
 /* --- Vector thunks: called raw by C64 OS, enter C through c64os_enter --- */
 
+/**
+ * @brief C side of the message vector: call c64os_msgcmd.
+ * @note Reads c64os_msg_cmd/c64os_msg_x, writes the reply to c64os_msg_ret
+ * and c64os_msg_handled (1 = handled). Runs via c64os_enter.
+ */
 static void c64os_msg_glue(void)
 {
     bool handled = false;
@@ -846,6 +1115,11 @@ static void c64os_msg_glue(void)
     c64os_msg_handled = handled ? 1 : 0;
 }
 
+/**
+ * @brief C side of the printable key notification: call c64os_key.
+ * @note Sets c64os_msg_handled to 1 only if a key was queued and
+ * c64os_key returned true. Does not dequeue. Runs via c64os_enter.
+ */
 static void c64os_key_glue(void)
 {
     /* The layer kprnt call is a notification; fetch the actual event from
@@ -856,6 +1130,14 @@ static void c64os_key_glue(void)
     c64os_msg_handled = (!empty && c64os_key(key)) ? 1 : 0;
 }
 
+/**
+ * @brief C side of the mouse notification: read the event, call c64os_mouse.
+ *
+ * Builds the 9-bit x coordinate from X plus bit 7 of the event flags (A).
+ *
+ * @note Sets c64os_msg_handled to 1 only if an event was pending and
+ * c64os_mouse returned true. Runs via c64os_enter.
+ */
 static void c64os_mouse_glue(void)
 {
     __asm volatile { jsr c64os_sys_readmouse }
@@ -864,6 +1146,16 @@ static void c64os_mouse_glue(void)
                      c64os_arg_y, c64os_arg_a);
 }
 
+/**
+ * @brief Application init vector: link the KERNAL, then call c64os_init.
+ *
+ * Runs initextern on ext_table, fills the software stack (StackStart up to
+ * StackEnd) with the $A5 sentinel for c64os_stack_free, records the stack
+ * bounds and enters C at c64os_init.
+ *
+ * @note Called raw by C64 OS through the vector table, with the OS zero
+ * page in place.
+ */
 __export void c64os_init_thunk(void)
 {
     __asm volatile {
@@ -907,6 +1199,16 @@ __export void c64os_init_thunk(void)
     }
 }
 
+/**
+ * @brief Application msgcmd vector: dispatch a message to C.
+ *
+ * MC_RFLG and MC_HMEM return at once without entering C (carry clear).
+ * MC_KPRT and MC_MOUS (fullscreen input) go to the key and mouse thunks.
+ * Everything else is passed to c64os_msgcmd through c64os_msg_glue.
+ *
+ * @note In: A = message command, X = argument. Out: A = reply,
+ * carry clear = handled.
+ */
 __export void c64os_msg_thunk(void)
 {
     /* A = message command, X = argument; reply in A, carry clear = handled */
@@ -944,6 +1246,7 @@ __export void c64os_msg_thunk(void)
     }
 }
 
+/** @brief Application willquit vector: enter C at c64os_willquit. */
 __export void c64os_quit_thunk(void)
 {
     __asm volatile {
@@ -955,6 +1258,7 @@ __export void c64os_quit_thunk(void)
     }
 }
 
+/** @brief Layer draw notification: enter C at c64os_draw. */
 __export void c64os_draw_thunk(void)
 {
     __asm volatile {
@@ -966,6 +1270,10 @@ __export void c64os_draw_thunk(void)
     }
 }
 
+/**
+ * @brief Timer trigger: enter C at c64os_tick.
+ * @note Use as the trigger of a deferred (main-loop) timer only.
+ */
 __export void c64os_timer_thunk(void)
 {
     __asm volatile {
@@ -977,6 +1285,11 @@ __export void c64os_timer_thunk(void)
     }
 }
 
+/**
+ * @brief Layer kprnt notification: deliver the queued key to c64os_key.
+ * @note Out: carry clear = handled. Also reached from c64os_msg_thunk
+ * for MC_KPRT.
+ */
 __export void c64os_kprnt_thunk(void)
 {
     /* Notification that a printable key event is queued; carry clear = handled */
@@ -992,6 +1305,11 @@ __export void c64os_kprnt_thunk(void)
     }
 }
 
+/**
+ * @brief Layer mouse notification: deliver the event to c64os_mouse.
+ * @note Out: carry clear = handled. Also reached from c64os_msg_thunk
+ * for MC_MOUS.
+ */
 __export void c64os_mouse_thunk(void)
 {
     __asm volatile {
@@ -1028,7 +1346,11 @@ __export const c64os_vector_fn c64os_vectors[5] = {
 __export const char c64os_tail = 0x00;
 #pragma data(data)
 
-/* The vector table is the real entry; crt.c's startup needs a main(). */
+/**
+ * @brief Placeholder main, never called.
+ * @return 0.
+ * @note The vector table is the real entry; crt.c's startup needs a main().
+ */
 int main(void)
 {
     return 0;
